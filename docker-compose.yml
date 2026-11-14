@@ -4,7 +4,7 @@ services:
     container_name: photo-album
     restart: unless-stopped
     ports:
-      - "3001:3001"
+      - "3002:3002"
     volumes:
       # Persist cache (manifest.json, thumbnails) and settings.json across rebuilds.
       # NOTE: do NOT mount over /app — that would shadow the image's node_modules and source.
@@ -14,7 +14,7 @@ services:
       - /media/disk1/ai_output/txt2img-images:/photos:ro
       - /media/usb3/docker/nextcloud/data/sss22213:/sss22213:ro
     environment:
-      - PORT=3001
+      - PORT=3002
       - IMAGE_DIR=/photos
 
 volumes:

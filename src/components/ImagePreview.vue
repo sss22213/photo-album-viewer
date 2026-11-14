@@ -234,7 +234,7 @@ function formatPhotoCount(n) {
 
 .preview-nav-item.active {
   opacity: 1;
-  border-color: #e94560;
+  border-color: var(--pa-accent);
 }
 
 .preview-nav-item:hover { opacity: 0.8; }

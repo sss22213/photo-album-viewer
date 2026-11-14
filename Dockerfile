@@ -9,6 +9,7 @@ RUN npm ci --ignore-scripts && npm cache clean --force
 
 # Copy source and build frontend
 COPY vite.config.js index.html ./
+COPY public/ ./public/
 COPY src/ ./src/
 RUN npm run build
 
@@ -35,12 +36,15 @@ RUN groupadd -r nodeapp && useradd -r -g nodeapp -d /app -s /sbin/nologin nodeap
     && chown -R nodeapp:nodeapp /app
 USER nodeapp
 
-EXPOSE 3001
+EXPOSE 3002
 
 ENV NODE_ENV=production
-ENV PORT=3001
+ENV PORT=3002
+# Larger libuv thread pool: keeps static/cached-file serving responsive while
+# on-the-fly thumbnail jobs wait on the (possibly slow/waking) SMB source.
+ENV UV_THREADPOOL_SIZE=16
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD node -e "fetch('http://localhost:3001/api/albums').then(r => r.ok ? process.exit(0) : process.exit(1)).catch(() => process.exit(1))"
+  CMD node -e "fetch('http://localhost:' + (process.env.PORT || 3002) + '/api/albums').then(r => r.ok ? process.exit(0) : process.exit(1)).catch(() => process.exit(1))"
 
 CMD ["node", "server/index.js"]

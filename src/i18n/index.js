@@ -9,7 +9,9 @@ export const SUPPORTED_LOCALES = ['en', 'zh-TW', 'zh-CN', 'ja', 'de']
 const STORAGE_KEY = 'photo-album-locale'
 
 function detectLocale() {
-  const stored = localStorage.getItem(STORAGE_KEY)
+  // Storage access can throw (blocked site data); fall back to the browser language.
+  let stored = null
+  try { stored = localStorage.getItem(STORAGE_KEY) } catch {}
   if (stored && SUPPORTED_LOCALES.includes(stored)) return stored
   const nav = (navigator.language || 'en').toLowerCase()
   if (nav.startsWith('zh-tw') || nav.startsWith('zh-hk') || nav.startsWith('zh-hant')) return 'zh-TW'
@@ -35,7 +37,7 @@ const i18n = createI18n({
 export function setLocale(locale) {
   if (!SUPPORTED_LOCALES.includes(locale)) return
   i18n.global.locale.value = locale
-  localStorage.setItem(STORAGE_KEY, locale)
+  try { localStorage.setItem(STORAGE_KEY, locale) } catch {}
   document.documentElement.setAttribute('lang', locale)
 }
 

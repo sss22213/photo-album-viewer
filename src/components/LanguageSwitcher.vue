@@ -66,7 +66,7 @@ onBeforeUnmount(() => {
   height: 36px;
   padding: 0;
   background: transparent;
-  color: #e94560;
+  color: var(--pa-accent);
   border: 1px solid transparent;
   border-radius: 8px;
   cursor: pointer;
@@ -74,19 +74,21 @@ onBeforeUnmount(() => {
 }
 
 .lang-trigger:hover {
-  background: #1a2a4e;
-  border-color: #e94560;
+  background: var(--pa-panel-2);
+  border-color: var(--pa-accent);
 }
 
 .lang-menu {
+  /* The switcher sits at the bottom of the sidebar; open upward so the menu
+     stays on-screen on short (phone) viewports. */
   position: absolute;
-  top: calc(100% + 4px);
-  right: 0;
+  bottom: calc(100% + 4px);
+  left: 0;
   list-style: none;
   margin: 0;
   padding: 4px;
-  background: #1a2a4e;
-  border: 1px solid #333;
+  background: var(--pa-panel-2);
+  border: 1px solid var(--pa-border);
   border-radius: 8px;
   min-width: 140px;
   z-index: 200;
@@ -97,17 +99,17 @@ onBeforeUnmount(() => {
   padding: 8px 12px;
   border-radius: 6px;
   cursor: pointer;
-  color: #e0e0e0;
+  color: var(--pa-text);
   font-size: 14px;
   white-space: nowrap;
 }
 
 .lang-item:hover {
-  background: #0f3460;
+  background: var(--pa-panel-2);
 }
 
 .lang-item.active {
-  background: #e94560;
+  background: var(--pa-accent);
   color: white;
 }
 </style>

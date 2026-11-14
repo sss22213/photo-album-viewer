@@ -48,9 +48,29 @@ function onFocus() {
   fetchSuggestions(props.modelValue)
 }
 
-function onBlur() {
+// The list is laid out in-flow (it pushes the name field / submit button down
+// instead of covering them). A press elsewhere, e.g. on that button, blurs the
+// input; collapse the list only after the press is released so the button does
+// not move out from under the pointer mid-click.
+let pointerHeld = false
+const onPointerDown = () => { pointerHeld = true }
+const onPointerUp = () => { pointerHeld = false }
+window.addEventListener('pointerdown', onPointerDown, true)
+window.addEventListener('pointerup', onPointerUp, true)
+window.addEventListener('pointercancel', onPointerUp, true)
+
+function closeSoon() {
+  window.removeEventListener('pointerup', closeSoon, true)
+  window.removeEventListener('pointercancel', closeSoon, true)
   // Delay so a click on a suggestion can register before the list closes.
   setTimeout(() => { showList.value = false }, 150)
+}
+
+function onBlur() {
+  if (pointerHeld) {
+    window.addEventListener('pointerup', closeSoon, true)
+    window.addEventListener('pointercancel', closeSoon, true)
+  } else closeSoon()
 }
 
 function pick(entry) {
@@ -61,6 +81,8 @@ function pick(entry) {
 }
 
 function onKeydown(e) {
+  // Esc always closes, also while suggestions are still loading (no entries yet).
+  if (e.key === 'Escape') { showList.value = false; return }
   if (!showList.value || entries.value.length === 0) return
   if (e.key === 'ArrowDown') {
     e.preventDefault()
@@ -73,8 +95,6 @@ function onKeydown(e) {
   } else if (e.key === 'Enter' && activeIndex.value >= 0) {
     e.preventDefault()
     pick(entries.value[activeIndex.value])
-  } else if (e.key === 'Escape') {
-    showList.value = false
   }
 }
 
@@ -88,6 +108,11 @@ watch(() => props.modelValue, (v) => {
 onUnmounted(() => {
   if (fetchTimer) clearTimeout(fetchTimer)
   if (abortCtrl) abortCtrl.abort()
+  window.removeEventListener('pointerdown', onPointerDown, true)
+  window.removeEventListener('pointerup', onPointerUp, true)
+  window.removeEventListener('pointercancel', onPointerUp, true)
+  window.removeEventListener('pointerup', closeSoon, true)
+  window.removeEventListener('pointercancel', closeSoon, true)
 })
 </script>
 
@@ -133,29 +158,28 @@ onUnmounted(() => {
 .form-input {
   width: 100%;
   padding: 10px 14px;
-  border: 1px solid #333;
+  border: 1px solid var(--pa-border);
   border-radius: 8px;
-  background: #0f3460;
-  color: #e0e0e0;
+  background: var(--pa-panel-2);
+  color: var(--pa-text);
   font-size: 15px;
   box-sizing: border-box;
 }
 
 .form-input:focus {
   outline: none;
-  border-color: #e94560;
+  border-color: var(--pa-accent);
 }
 
+/* In-flow (not absolute) so the open list never covers the fields/buttons
+   below it, which a click could otherwise hit as a folder pick. */
 .suggestion-list {
-  position: absolute;
-  top: calc(100% + 4px);
-  left: 0;
-  right: 0;
+  position: relative;
   list-style: none;
-  margin: 0;
+  margin: 4px 0 0;
   padding: 4px;
-  background: #1a2a4e;
-  border: 1px solid #333;
+  background: var(--pa-panel-2);
+  border: 1px solid var(--pa-border);
   border-radius: 8px;
   max-height: 240px;
   overflow-y: auto;
@@ -170,18 +194,18 @@ onUnmounted(() => {
   padding: 8px 10px;
   border-radius: 6px;
   cursor: pointer;
-  color: #e0e0e0;
+  color: var(--pa-text);
   font-size: 14px;
 }
 
 .suggestion-item.active,
 .suggestion-item:hover {
-  background: #0f3460;
+  background: var(--pa-panel-2);
 }
 
 .folder-icon {
   flex-shrink: 0;
-  color: #e94560;
+  color: var(--pa-accent);
 }
 
 .suggestion-name {
@@ -192,7 +216,7 @@ onUnmounted(() => {
 .suggestion-path {
   flex: 1;
   font-size: 12px;
-  color: #888;
+  color: var(--pa-muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
