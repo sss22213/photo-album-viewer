@@ -99,8 +99,8 @@ watch(randomEl, (el) => {
 onMounted(load)
 onBeforeUnmount(() => {
   stopRandomObserver()
-  // Leaving Home: drop random thumbnails still downloading (HR-23).
-  if (randomEl.value) for (const img of randomEl.value.querySelectorAll('img')) img.removeAttribute('src')
+  // Leaving Home drops thumbnails still downloading (HR-23): v-lazy-src aborts
+  // unfinished requests when its <img> is unmounted, for every row.
 })
 </script>
 
@@ -143,7 +143,7 @@ onBeforeUnmount(() => {
             @click="continueSeries(w.name)"
           >
             <div class="series-cover">
-              <img v-if="w.coverFile" class="thumb" :src="thumbUrl(w.name, w.coverFile)" :alt="w.name" loading="lazy" />
+              <img v-if="w.coverFile" class="thumb" v-lazy-src="thumbUrl(w.name, w.coverFile)" :alt="w.name" />
               <div v-else class="cover-ph"></div>
               <div class="progress-strip"><div class="progress-strip-fill" :style="{ width: w.percent + '%' }"></div></div>
             </div>
@@ -163,7 +163,7 @@ onBeforeUnmount(() => {
             class="img-card"
             @click="openReader(data.favorites.images, i)"
           >
-            <img class="thumb" :src="thumbUrl(img.album, img.file)" :alt="img.file" loading="lazy" />
+            <img class="thumb" v-lazy-src="thumbUrl(img.album, img.file)" :alt="img.file" />
             <div class="card-fav shown"><FavoriteButton type="image" :album="img.album" :file="img.file" :size="16" /></div>
           </div>
         </div>
@@ -175,7 +175,7 @@ onBeforeUnmount(() => {
         <div class="row">
           <div v-for="s in data.favorites.albums" :key="s.name" class="series-card" @click="openSeries(s.name)">
             <div class="series-cover">
-              <img v-if="s.coverFile" class="thumb" :src="thumbUrl(s.name, s.coverFile)" :alt="s.name" loading="lazy" />
+              <img v-if="s.coverFile" class="thumb" v-lazy-src="thumbUrl(s.name, s.coverFile)" :alt="s.name" />
               <div v-else class="cover-ph"></div>
               <div class="card-fav shown"><FavoriteButton type="album" :album-name="s.name" :size="16" /></div>
             </div>
@@ -195,7 +195,7 @@ onBeforeUnmount(() => {
             class="img-card"
             @click="openReader(data.recentlyAddedImages, i)"
           >
-            <img class="thumb" :src="thumbUrl(img.album, img.file)" :alt="img.file" loading="lazy" />
+            <img class="thumb" v-lazy-src="thumbUrl(img.album, img.file)" :alt="img.file" />
             <div class="card-fav"><FavoriteButton type="image" :album="img.album" :file="img.file" :size="16" /></div>
           </div>
         </div>
@@ -225,7 +225,7 @@ onBeforeUnmount(() => {
             @click="openSeries(s.name)"
           >
             <div class="series-cover">
-              <img v-if="s.coverFile" class="thumb" :src="thumbUrl(s.name, s.coverFile)" :alt="s.name" loading="lazy" />
+              <img v-if="s.coverFile" class="thumb" v-lazy-src="thumbUrl(s.name, s.coverFile)" :alt="s.name" />
               <div v-else class="cover-ph"></div>
               <div class="card-fav"><FavoriteButton type="album" :album-name="s.name" :size="16" /></div>
             </div>
@@ -244,7 +244,7 @@ onBeforeUnmount(() => {
         <div class="row">
           <div v-for="s in lib.series" :key="s.name" class="series-card" @click="openSeries(s.name)">
             <div class="series-cover">
-              <img v-if="s.coverFile" class="thumb" :src="thumbUrl(s.name, s.coverFile)" :alt="s.name" loading="lazy" />
+              <img v-if="s.coverFile" class="thumb" v-lazy-src="thumbUrl(s.name, s.coverFile)" :alt="s.name" />
               <div v-else class="cover-ph"></div>
               <div class="card-fav"><FavoriteButton type="album" :album-name="s.name" :size="16" /></div>
             </div>
@@ -273,7 +273,7 @@ onBeforeUnmount(() => {
             @click="openReader(random.items, i)"
           >
             <div v-if="brokenThumbs.has(thumbKey(img))" class="cover-ph"></div>
-            <img v-else class="thumb" :src="thumbUrl(img.album, img.file)" :alt="img.file" loading="lazy" @error="brokenThumbs.add(thumbKey(img))" />
+            <img v-else class="thumb" v-lazy-src="thumbUrl(img.album, img.file)" :alt="img.file" @error="brokenThumbs.add(thumbKey(img))" />
             <div class="card-fav"><FavoriteButton type="image" :album="img.album" :file="img.file" :size="16" /></div>
           </div>
         </div>

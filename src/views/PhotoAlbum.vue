@@ -154,7 +154,7 @@ onMounted(load)
       <!-- Work header: cover + metadata -->
       <header class="work-head">
         <div class="work-cover">
-          <img v-if="coverFile" :src="thumbUrl(name, coverFile)" :alt="name" class="thumb" />
+          <img v-if="coverFile" v-lazy-src="thumbUrl(name, coverFile)" :alt="name" class="thumb" />
           <div v-else class="cover-ph"></div>
           <FavoriteButton type="album" :album-name="name" :size="22" class="cover-fav" />
         </div>
@@ -212,7 +212,7 @@ onMounted(load)
             @click="openChapter(ch.name, isCurrentChapter(ch.name) ? (progress.page || 0) : 0)"
           >
             <div class="chapter-cover">
-              <img :src="thumbUrl(name, ch.name + '/' + ch.cover)" :alt="ch.name" class="thumb" loading="lazy" />
+              <img v-lazy-src="thumbUrl(name, ch.name + '/' + ch.cover)" :alt="ch.name" class="thumb" />
               <span v-if="isCurrentChapter(ch.name)" class="reading-dot"></span>
             </div>
             <div class="chapter-name">{{ ch.name }}</div>
@@ -233,7 +233,7 @@ onMounted(load)
             class="photo-card"
             @click="openFlatAt(index)"
           >
-            <img class="thumb" :src="thumbUrl(name, photo)" :alt="photo" loading="lazy" />
+            <img class="thumb" v-lazy-src="thumbUrl(name, photo)" :alt="photo" />
           </div>
         </div>
       </section>

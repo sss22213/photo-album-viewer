@@ -273,7 +273,10 @@
     "rtl": "右→左",
     "zoomIn": "放大",
     "zoomOut": "缩小",
-    "zoomReset": "重置缩放"
+    "zoomReset": "重置缩放",
+    "loading": "页面加载中…",
+    "loadFailed": "无法加载此页。",
+    "retry": "重试"
   },
   "common": {
     "save": "保存",

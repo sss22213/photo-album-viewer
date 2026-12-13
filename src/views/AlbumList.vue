@@ -358,9 +358,8 @@ onMounted(async () => {
             <img
               v-if="album.coverFile"
               class="thumb"
-              :src="`${API_BASE}/api/albums/thumb?album=${encodeURIComponent(album.name)}&filename=${encodeURIComponent(album.coverFile)}`"
+              v-lazy-src="`${API_BASE}/api/albums/thumb?album=${encodeURIComponent(album.name)}&filename=${encodeURIComponent(album.coverFile)}`"
               :alt="album.name"
-              loading="lazy"
             />
             <div v-else class="album-placeholder">
               <span class="folder-icon">

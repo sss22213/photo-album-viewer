@@ -236,6 +236,64 @@ export function locateInside(base, target, strict = false) {
   } catch { return null }
 }
 
+// Async twins of resolveAlbumPath / locateInside for the request hot paths
+// (/api/albums/img and uncached /api/albums/thumb). Same rules, same results,
+// line for line — but the lstat/realpath/stat calls don't block the event
+// loop. On an SMB source each of them is a network round trip, and while the
+// NAS is busy a sync call there freezes every other request, including
+// cached thumbnails served from local disk. Any change to the sync versions
+// above must be mirrored here.
+export async function resolveAlbumPathAsync(album, settings) {
+  if (typeof album !== 'string') return null
+  if (!settings) settings = loadSettings()
+  const slashIdx = album.indexOf('/')
+  if (slashIdx === -1) return null
+  const sourceName = album.substring(0, slashIdx)
+  const albumName = album.substring(slashIdx + 1)
+  const source = settings.sources.find(s => s.name === sourceName)
+  if (source) {
+    const base = path.resolve(source.path)
+    const p = path.resolve(base, albumName)
+    if (!isStrictlyInside(base, p) || !(await locateInsideAsync(base, p, true))) return null
+    return p
+  }
+  if (sourceName === MANUAL_SOURCE) {
+    const manual = (settings.manualAlbums || []).find(m => m.name === albumName)
+    if (manual) return manual.path
+  }
+  // Legacy manually added album (the key IS the path)
+  if ((settings.enabledAlbums || []).includes(album)) {
+    try {
+      if ((await fs.promises.stat(album)).isDirectory()) return album
+    } catch {}
+  }
+  return null
+}
+
+// See locateInside: same walk, same return values ({ path, stat } | false |
+// null).
+export async function locateInsideAsync(base, target, strict = false) {
+  const b = path.resolve(base)
+  const t = path.resolve(target)
+  if (!isInside(b, t) || (strict && b === t)) return false
+  try {
+    let cur = b
+    let stat = null
+    for (const part of path.relative(b, t).split(path.sep)) {
+      if (!part) continue
+      cur = path.join(cur, part)
+      stat = await fs.promises.lstat(cur)
+      if (stat.isSymbolicLink()) {
+        const realBase = await fs.promises.realpath(b)
+        const real = await fs.promises.realpath(t)
+        if (!isInside(realBase, real) || (strict && real === realBase)) return false
+        return { path: real, stat: await fs.promises.stat(real) }
+      }
+    }
+    return { path: t, stat: stat || await fs.promises.stat(t) }
+  } catch { return null }
+}
+
 // True if `child` is the same as, or nested under, `parent`. Both should be
 // already-resolved absolute paths. (path.relative also handles parent "/".)
 export function isInside(parent, child) {

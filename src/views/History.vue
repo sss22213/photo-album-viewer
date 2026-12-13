@@ -58,7 +58,7 @@ onMounted(load)
         class="res-card"
         @click="openItem(i)"
       >
-        <img class="thumb" :src="thumbUrl(it.album, it.file)" :alt="it.file" loading="lazy" />
+        <img class="thumb" v-lazy-src="thumbUrl(it.album, it.file)" :alt="it.file" />
         <div class="card-fav"><FavoriteButton type="image" :album="it.album" :file="it.file" :size="16" /></div>
       </div>
     </div>

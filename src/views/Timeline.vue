@@ -229,7 +229,7 @@ onBeforeUnmount(() => { if (ro) ro.disconnect(); if (io) io.disconnect() })
                 :style="{ width: cell.w + 'px' }"
                 @click="openItem(cell.it)"
               >
-                <img class="thumb" :src="thumbUrl(cell.it.album, cell.it.file)" :alt="cell.it.file" loading="lazy" />
+                <img class="thumb" v-lazy-src="thumbUrl(cell.it.album, cell.it.file)" :alt="cell.it.file" />
               </div>
             </div>
           </template>
@@ -241,7 +241,7 @@ onBeforeUnmount(() => { if (ro) ro.disconnect(); if (io) io.disconnect() })
               class="masonry-item"
               @click="openItem(it)"
             >
-              <img class="thumb" :src="thumbUrl(it.album, it.file)" :alt="it.file" loading="lazy" />
+              <img class="thumb" v-lazy-src="thumbUrl(it.album, it.file)" :alt="it.file" />
             </div>
           </div>
         </section>

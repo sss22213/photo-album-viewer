@@ -588,7 +588,7 @@ onBeforeUnmount(() => {
                 <span class="switch-track"><span class="switch-thumb"></span></span>
               </label>
               <div class="series-cover">
-                <img v-if="a.coverFile" class="thumb" :src="thumbUrl(a.name, a.coverFile)" loading="lazy" alt="" />
+                <img v-if="a.coverFile" class="thumb" v-lazy-src="thumbUrl(a.name, a.coverFile)" alt="" />
               </div>
               <div class="series-main">
                 <div class="series-name" :title="a.name">{{ baseOf(a.name) }}</div>

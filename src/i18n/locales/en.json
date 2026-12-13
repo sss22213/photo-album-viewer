@@ -273,7 +273,10 @@
     "rtl": "R→L",
     "zoomIn": "Zoom in",
     "zoomOut": "Zoom out",
-    "zoomReset": "Reset zoom"
+    "zoomReset": "Reset zoom",
+    "loading": "Loading page…",
+    "loadFailed": "This page could not be loaded.",
+    "retry": "Retry"
   },
   "common": {
     "save": "Save",

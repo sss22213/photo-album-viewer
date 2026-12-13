@@ -273,7 +273,10 @@
     "rtl": "R→L",
     "zoomIn": "Vergrößern",
     "zoomOut": "Verkleinern",
-    "zoomReset": "Zoom zurücksetzen"
+    "zoomReset": "Zoom zurücksetzen",
+    "loading": "Seite wird geladen…",
+    "loadFailed": "Diese Seite konnte nicht geladen werden.",
+    "retry": "Erneut versuchen"
   },
   "common": {
     "save": "Speichern",

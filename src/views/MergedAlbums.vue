@@ -75,7 +75,7 @@ watch(() => route.params.names, (v) => { if (route.name === 'merged' && v) { loa
         class="photo-card"
         @click="selectedIndex = index"
       >
-        <img class="thumb" :src="thumbUrl(item.album, item.file)" :alt="item.file" loading="lazy" />
+        <img class="thumb" v-lazy-src="thumbUrl(item.album, item.file)" :alt="item.file" />
         <div class="album-label">{{ item.album }}</div>
       </div>
     </div>

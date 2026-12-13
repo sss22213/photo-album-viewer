@@ -10,6 +10,7 @@ import {
   loadManifestCache, saveManifestCache,
   loadHomeRandomState, saveHomeRandomState,
   resolveAlbumPath, albumFilePath, locateInside,
+  resolveAlbumPathAsync, locateInsideAsync,
   getThumbCacheKey, getThumbnailCachePath,
   getPhotoCount, getCoverFile,
   getAlbumStructure, walkImageFiles, albumSummary, nameDate,
@@ -20,6 +21,7 @@ import {
   loadHistory, addHistory, clearHistory,
 } from './userdata.js'
 import * as indexer from './indexer.js'
+import { createGate, configFromEnv, PRIORITY } from './sourceio.js'
 
 const app = express()
 const PORT = process.env.PORT || 3001
@@ -375,14 +377,41 @@ app.delete('/api/albums/:source/:name', (req, res) => {
   res.json({ ok: true })
 })
 
-// Cap concurrent on-the-fly sharp jobs. Each job occupies a libuv worker for
-// its whole run, including the read of the original from the (SMB-mounted)
-// source; without a cap, a slow or waking NAS lets a burst of thumbnail
-// requests occupy every worker and stalls ALL file serving (static assets,
-// cached thumbs) — the frontend appears frozen.
+// Reading originals from the photo sources (SMB mounts of a NAS that serves
+// one transfer at a time) is split into stages so the NAS is only ever busy
+// with what matters most:
+//   1. the read itself, under the source-I/O gate (server/sourceio.js):
+//      bounded, prioritised ORIGINAL > THUMB > WARM, dropped if the client
+//      leaves while it waits. The read lands in a Buffer and the slot is
+//      released right away;
+//   2. CPU work (sharp resize) under runThumbJob, and the download to the
+//      client, neither of which holds a gate slot.
+
+// Largest original read into memory in one piece. Bigger files (rare) are
+// streamed instead — /img via res.sendFile, a thumbnail by letting sharp read
+// the file — holding their gate slot for the whole job.
+const MAX_BUFFERED_READ = 64 * 1024 * 1024
+// Longest a streamed /img transfer (see there) may hold its gate slot.
+const STREAM_SLOT_MS = 30_000
+
+// Cap concurrent sharp jobs. Every thumbnail job now works on a buffer that
+// is already in memory (the NAS read happened under the gate), so this caps
+// CPU and libuv workers: each running sharp job occupies one libuv worker,
+// and a pool full of them would stall all file serving (static assets,
+// cached thumbs).
 const MAX_THUMB_JOBS = 6
+// How many read buffers may wait for a sharp slot. Background reads (THUMB,
+// WARM) only start while there is room, so a fast NAS feeding a slow CPU
+// can't pile up originals in memory.
+const MAX_THUMB_BACKLOG = 6
 let activeThumbJobs = 0
 const thumbJobQueue = []
+
+const sourceGate = createGate({
+  ...configFromEnv(),
+  admitBackground: () => thumbJobQueue.length < MAX_THUMB_BACKLOG,
+})
+
 function runThumbJob(fn) {
   return new Promise((resolve, reject) => {
     const run = () => {
@@ -393,11 +422,170 @@ function runThumbJob(fn) {
         activeThumbJobs--
         const next = thumbJobQueue.shift()
         if (next) next()
+        sourceGate.wake() // the backlog shrank: a background read may start
       })
     }
     if (activeThumbJobs < MAX_THUMB_JOBS) run()
     else thumbJobQueue.push(run)
   })
+}
+
+function thumbPipeline(input) {
+  return sharp(input)
+    .resize(THUMB_SIZE, THUMB_SIZE, { fit: 'cover', position: 'center' })
+    .jpeg({ quality: 80 })
+}
+
+// Persist a generated thumbnail: write a temp file, then rename it into
+// place, so a concurrent cache hit (existsSync + sendFile) never serves a
+// half-written JPEG that the browser would then keep for a day. The temp name
+// is short on purpose: cache names can already be close to the 255-byte
+// filename limit.
+let thumbTmpSeq = 0
+async function saveThumb(cachePath, buf) {
+  const tmp = path.join(THUMB_CACHE_DIR, `.tmp-${process.pid}-${thumbTmpSeq++}`)
+  try {
+    ensureDir(THUMB_CACHE_DIR)
+    await fs.promises.writeFile(tmp, buf)
+    await fs.promises.rename(tmp, cachePath)
+  } catch {
+    fs.promises.unlink(tmp).catch(() => {}) // our own temp file, if it exists
+  }
+}
+
+// Reads of an original that are on the wire right now, by real path. A second
+// request for the same file joins that read instead of making the NAS send
+// the file twice in parallel. This is the Reader's normal opening move: it
+// asks for a page's original and, at the same moment, its thumbnail (the
+// placeholder), and an uncached thumbnail needs the whole original too. The
+// read is cut short only when everyone waiting for it has gone.
+const liveReads = new Map() // file -> { promise, refs, ac }
+
+function attachRead(r, signal) {
+  r.refs++
+  return new Promise((resolve, reject) => {
+    let settled = false
+    const settle = (fn, v) => {
+      if (settled) return
+      settled = true
+      if (signal) signal.removeEventListener('abort', onAbort)
+      fn(v)
+    }
+    function onAbort() {
+      if (settled) return
+      settle(reject, signal.reason ?? new DOMException('This operation was aborted', 'AbortError'))
+      if (--r.refs === 0) r.ac.abort() // nobody is waiting any more: stop reading
+    }
+    r.promise.then(buf => settle(resolve, buf), err => settle(reject, err))
+    if (signal) {
+      if (signal.aborted) onAbort()
+      else signal.addEventListener('abort', onAbort, { once: true })
+    }
+  })
+}
+
+// The read of `file` in progress, if any: resolves to its Buffer, rejects
+// when `signal` fires or the read fails. null when nothing is reading it.
+function joinRead(file, signal) {
+  const r = liveReads.get(file)
+  return r ? attachRead(r, signal) : null
+}
+
+// Read `file` into a Buffer. Call while holding a gate slot. The returned
+// promise settles for this caller (rejecting once its `signal` has fired),
+// but not before the read itself is over: if this caller leaves while another
+// request has joined, the bytes are still flowing and the slot stays taken.
+function readSource(file, signal) {
+  let r = liveReads.get(file)
+  if (!r) {
+    const ac = new AbortController()
+    r = { refs: 0, ac, promise: fs.promises.readFile(file, { signal: ac.signal }) }
+    const forget = () => { if (liveReads.get(file) === r) liveReads.delete(file) }
+    r.promise.then(forget, forget)
+    liveReads.set(file, r)
+  }
+  const mine = attachRead(r, signal)
+  mine.catch(() => {}) // reported through the promise returned below
+  return r.promise.then(() => mine, () => mine)
+}
+
+// Resizes in progress, by cache path, so a thumbnail is made once even when
+// /thumb and the background job after /img (thumbFromOriginal) both want it.
+// The entry stays until the file is in the cache: there is never a moment
+// where a new request finds neither the job nor the cached file.
+const liveThumbs = new Map() // cachePath -> Promise<Buffer>
+
+function makeThumb(cachePath, src) {
+  const resize = () => runThumbJob(() => thumbPipeline(src).toBuffer())
+  if (!cachePath) return resize()
+  let job = liveThumbs.get(cachePath)
+  if (!job) {
+    job = resize()
+    liveThumbs.set(cachePath, job)
+    // Saving doesn't delay whoever awaits `job` (saveThumb never rejects).
+    job.then(thumb => saveThumb(cachePath, thumb), () => {})
+      .finally(() => liveThumbs.delete(cachePath))
+  }
+  return job
+}
+
+// Thumbnail for one original. Resolves to the JPEG (also persisted to
+// `cachePath`), or null when the thumbnail got cached by someone else while
+// this job waited for its slot. In order of preference:
+//   - the same thumbnail is already being resized: wait for that;
+//   - the original is on the wire for another request: share that read;
+//   - otherwise read it under a gate slot at `priority`.
+// The resize runs under runThumbJob, never while holding a gate slot. Once
+// the read has completed, the thumbnail is finished and cached even if
+// `signal` fires: the expensive part, the NAS read, is already paid for.
+async function generateThumb(file, cachePath, priority, { size, signal } = {}) {
+  const resizing = cachePath && liveThumbs.get(cachePath)
+  if (resizing) return resizing
+  const shared = joinRead(file, signal)
+  let src = shared ? await shared.catch(() => null) : null
+  if (!src) {
+    // No shared read, or it failed / was dropped: read it ourselves.
+    if (signal) signal.throwIfAborted()
+    const got = await sourceGate.run(priority, async s => {
+      if (cachePath && fs.existsSync(cachePath)) return null
+      const job = cachePath && liveThumbs.get(cachePath)
+      if (job) return { job }
+      if (size === undefined) size = (await fs.promises.stat(file)).size
+      if (size > MAX_BUFFERED_READ) return { big: await thumbPipeline(file).toBuffer() }
+      return { src: await readSource(file, s) }
+    }, { signal })
+    if (!got) return null
+    if (got.job) return got.job
+    if (got.big) {
+      if (cachePath) saveThumb(cachePath, got.big) // never rejects; don't delay the response
+      return got.big
+    }
+    src = got.src
+  }
+  return makeThumb(cachePath, src)
+}
+
+// /img just read this original into memory: make its thumbnail from that
+// buffer in the background, so a later /thumb for it is a cache hit instead
+// of a second full read from the NAS. Skipped when the resize queue is
+// backed up (bounded memory); never delays the /img response.
+function thumbFromOriginal(album, filename, buf) {
+  const cachePath = getThumbnailCachePath(album, filename)
+  if (!cachePath || liveThumbs.has(cachePath) || fs.existsSync(cachePath)) return
+  if (thumbJobQueue.length >= MAX_THUMB_BACKLOG) return
+  makeThumb(cachePath, buf).catch(() => {})
+}
+
+// An AbortSignal that fires when the client disconnects before its response
+// has been sent (the Reader dropping a stale page, the grid pausing its
+// thumbnails). 'close' also fires after a normal response, so only an
+// unfinished one counts.
+function abortOnDisconnect(res) {
+  const ac = new AbortController()
+  res.once('close', () => {
+    if (!res.writableFinished) ac.abort()
+  })
+  return ac.signal
 }
 
 function isImageName(p) {
@@ -408,15 +596,22 @@ function isImageName(p) {
 // series is resolved once; the file must stay inside it both as written and
 // after resolving symlinks, have an image extension both as requested and as
 // resolved, and be a regular file (opening e.g. a FIFO would block a worker
-// forever). Returns { file } or { status: 403 | 404 }.
-function locateImage(album, filename) {
-  const albumBase = resolveAlbumPath(album, loadSettings())
+// forever). Returns { file, stat } or { status: 403 | 404 }.
+// Async (see resolveAlbumPathAsync): these checks are SMB round trips.
+async function locateImage(album, filename) {
+  const albumBase = await resolveAlbumPathAsync(album, loadSettings())
   const filePath = albumBase && albumFilePath(albumBase, filename)
   if (!filePath || !isImageName(filePath)) return { status: 404 }
-  const loc = locateInside(albumBase, filePath)
+  const loc = await locateInsideAsync(albumBase, filePath)
   if (loc === false) return { status: 403 } // symlink pointing outside the series
   if (!loc || !loc.stat.isFile() || !isImageName(loc.path)) return { status: 404 }
-  return { file: loc.path }
+  return { file: loc.path, stat: loc.stat }
+}
+
+function sendCachedThumb(res, cachedPath) {
+  res.set('Content-Type', 'image/jpeg')
+  res.set('Cache-Control', 'public, max-age=86400')
+  res.sendFile(cachedPath)
 }
 
 // API: get thumbnail of an image (use ?album= query param to avoid slash conflicts)
@@ -431,55 +626,125 @@ app.get('/api/albums/thumb', async (req, res) => {
   const cachedPath = getThumbnailCachePath(album, filename)
   if (cachedPath && fs.existsSync(cachedPath)) {
     try {
-      res.set('Content-Type', 'image/jpeg')
-      res.set('Cache-Control', 'public, max-age=86400')
-      res.sendFile(cachedPath)
+      sendCachedThumb(res, cachedPath)
       return
     } catch {}
   }
 
-  // Fallback: generate on the fly, then persist so the next visit serves the
-  // cached file instead of re-reading the original from the source share.
+  // Fallback: generate on the fly (persisted, so the next visit serves the
+  // cached file instead of re-reading the original from the source share).
   // Same rules as /img (see locateImage).
-  const { file: imagePath } = locateImage(album, filename)
+  const signal = abortOnDisconnect(res)
+  const { file: imagePath, stat } = await locateImage(album, filename)
+  if (signal.aborted) return
   if (!imagePath) return res.status(404).send('Not found')
+  let thumbBuf
   try {
-    const thumbBuf = await runThumbJob(() =>
-      sharp(imagePath)
-        .resize(THUMB_SIZE, THUMB_SIZE, { fit: 'cover', position: 'center' })
-        .jpeg({ quality: 80 })
-        .toBuffer()
-    )
-    res.set('Content-Type', 'image/jpeg')
-    res.set('Cache-Control', 'public, max-age=86400')
-    res.send(thumbBuf)
-    if (cachedPath) {
-      try {
-        ensureDir(THUMB_CACHE_DIR)
-        fs.promises.writeFile(cachedPath, thumbBuf).catch(() => {})
-      } catch {}
-    }
+    thumbBuf = await generateThumb(imagePath, cachedPath, PRIORITY.THUMB, { size: stat.size, signal })
   } catch {
-    res.status(404).send('Not found')
+    // An abort (client gone) lands here too: nothing to answer then.
+    if (!signal.aborted) res.status(404).send('Not found')
+    return
   }
+  if (signal.aborted) return
+  if (!thumbBuf) return sendCachedThumb(res, cachedPath) // cached while this one waited
+  res.set('Content-Type', 'image/jpeg')
+  res.set('Cache-Control', 'public, max-age=86400')
+  res.send(thumbBuf)
 })
 
+// The ETag res.sendFile (send -> etag) derives from a file's stat: weak, size
+// and mtime in hex. Both /img paths below send the same value, so switching
+// paths (e.g. a Range request) never invalidates the browser's copy.
+function statETag(stat) {
+  return `W/"${stat.size.toString(16)}-${stat.mtime.getTime().toString(16)}"`
+}
+
+// Headers that only belong on a successful /img response; an error must not
+// be cached for a day.
+const IMG_OK_HEADERS = ['Cache-Control', 'Accept-Ranges', 'Last-Modified', 'ETag', 'Content-Type']
+function clearImgHeaders(res) {
+  for (const h of IMG_OK_HEADERS) res.removeHeader(h)
+}
+
 // API: get original image (use ?album= query param to avoid slash conflicts)
-app.get('/api/albums/img', async (req, res) => {
+app.get('/api/albums/img', async (req, res, next) => {
   const album = req.query.album
   const filename = req.query.filename
   if (!album || !filename || typeof album !== 'string' || typeof filename !== 'string') {
     return res.status(400).send('album and filename required')
   }
+  const signal = abortOnDisconnect(res)
   // Blocks "../" traversal and symlinks leading outside the series (403);
   // only regular image files are served (see locateImage).
-  const { file: imagePath, status } = locateImage(album, filename)
+  const { file: imagePath, stat, status } = await locateImage(album, filename)
+  if (signal.aborted) return
   if (!imagePath) return status === 403 ? res.status(403).send('Forbidden') : res.status(404).send('Not found')
-  try {
-    await res.sendFile(imagePath)
-  } catch {
-    res.status(404).send('Not found')
+
+  // The same headers res.sendFile would send, from the stat locateImage
+  // already made, plus a day of caching like /thumb so paging back to an
+  // image doesn't revalidate (a NAS round trip). A conditional request is
+  // answered right here from that metadata: 304 without reading the file.
+  // Range / If-Match / If-Unmodified-Since requests are left entirely to
+  // res.sendFile (send implements 206, 416, 412 and their interplay with
+  // 304); browsers rarely send them for images.
+  const viaSend = !!(req.headers.range || req.headers['if-match'] || req.headers['if-unmodified-since'])
+  res.set('Cache-Control', 'public, max-age=86400')
+  res.set('Accept-Ranges', 'bytes')
+  res.set('Last-Modified', stat.mtime.toUTCString())
+  res.set('ETag', statETag(stat))
+  if (!viaSend && req.fresh) return res.status(304).end()
+  res.type(path.extname(imagePath)) // same lookup send uses
+  if (!viaSend && req.method === 'HEAD') {
+    res.set('Content-Length', String(stat.size))
+    return res.end()
   }
+
+  // Those requests and very large files are streamed by res.sendFile, holding
+  // an ORIGINAL slot until the transfer ends or the client goes away (send
+  // calls back in both cases), but for at most STREAM_SLOT_MS: this transfer
+  // runs at the client's pace, and a client that stops reading without
+  // closing (a sleeping phone, a frozen tab) would otherwise pin a NAS slot
+  // until TCP gives up. Past the cap the stream carries on outside the gate.
+  // dotfiles: send refuses any path with a dot-segment by default (even in
+  // the library's own location); locateImage already validated this path, and
+  // the buffered branch below serves it.
+  if (viaSend || stat.size > MAX_BUFFERED_READ) {
+    try {
+      await sourceGate.run(PRIORITY.ORIGINAL, () => new Promise(resolve => {
+        const cap = setTimeout(resolve, STREAM_SLOT_MS)
+        res.sendFile(imagePath, { dotfiles: 'allow' }, err => {
+          clearTimeout(cap)
+          resolve()
+          // As Express does without a callback, minus client disconnects.
+          if (!err || signal.aborted || err.code === 'ECONNABORTED' || err.syscall === 'write') return
+          if (!res.headersSent) clearImgHeaders(res)
+          next(err)
+        })
+      }), { signal })
+    } catch {} // aborted while queued: the client is gone
+    return
+  }
+
+  // Common case: read the whole original under an ORIGINAL slot, release it,
+  // then send from memory (the download no longer occupies the NAS). If the
+  // file is already on the wire (its thumbnail is being made), share that
+  // read instead of starting a second one.
+  let buf = null
+  try {
+    const shared = joinRead(imagePath, signal)
+    if (shared) buf = await shared.catch(() => null) // failed or dropped: read it ourselves
+    if (!buf) {
+      if (signal.aborted) return
+      buf = await sourceGate.run(PRIORITY.ORIGINAL, s => readSource(imagePath, s), { signal })
+    }
+  } catch {
+    if (signal.aborted) return // client gone; the read was dropped or cut short
+    clearImgHeaders(res)
+    return res.status(404).send('Not found')
+  }
+  if (!signal.aborted) res.send(buf)
+  thumbFromOriginal(album, filename, buf)
 })
 
 // API: list photos in an album. Filenames are relative to the album root, so a
@@ -535,16 +800,11 @@ function cacheThumbnail(albumName, filename, albumDir) {
     const cachePath = path.join(THUMB_CACHE_DIR, getThumbCacheKey(albumName, filename))
     if (fs.existsSync(cachePath)) return // already cached
     const filePath = path.join(albumDir, filename)
-    // Queued behind the same MAX_THUMB_JOBS cap as on-the-fly thumbnails so a
-    // large scan can't flood the libuv pool. Still fire-and-forget; re-checks
-    // the cache when its turn comes (the page may have generated it meanwhile).
-    runThumbJob(() => fs.existsSync(cachePath)
-      ? Promise.resolve()
-      : sharp(filePath)
-        .resize(THUMB_SIZE, THUMB_SIZE, { fit: 'cover', position: 'center' })
-        .jpeg({ quality: 80 })
-        .toFile(cachePath)
-    ).catch(() => {}) // ignore errors silently
+    // Lowest source-I/O priority (WARM): a large scan's cover reads wait
+    // behind every original and on-demand thumbnail, and the resize shares the
+    // MAX_THUMB_JOBS cap. Still fire-and-forget; re-checks the cache when its
+    // turn comes (the page may have generated it meanwhile).
+    generateThumb(filePath, cachePath, PRIORITY.WARM).catch(() => {}) // ignore errors silently
   } catch {}
 }
 
@@ -753,6 +1013,8 @@ app.post('/api/home/random/shuffle', (req, res) => {
 
 app.listen(PORT, () => {
   console.log(`Server running on http://localhost:${PORT}`)
+  const io = sourceGate.stats()
+  console.log(`Source I/O: ${io.slots} concurrent read(s), ${io.bgSlots} for thumbnails`)
   // Initial album-manifest scan if no cache exists (covers/counts only).
   if (!loadManifestCache()) {
     console.log('No cache found — running initial scan...')

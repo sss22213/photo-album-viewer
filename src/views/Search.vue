@@ -274,7 +274,7 @@ onBeforeUnmount(() => { if (io) io.disconnect(); if (textTimer) clearTimeout(tex
             class="res-card"
             @click="openItem(i)"
           >
-            <img class="thumb" :src="thumbUrl(it.album, it.file)" :alt="it.file" loading="lazy" />
+            <img class="thumb" v-lazy-src="thumbUrl(it.album, it.file)" :alt="it.file" />
           </div>
         </div>
         <div ref="sentinel" class="sentinel"></div>
@@ -356,7 +356,11 @@ onBeforeUnmount(() => { if (io) io.disconnect(); if (textTimer) clearTimeout(tex
 .s-loading { text-align: center; padding: 24px; color: var(--pa-muted); font-size: 14px; }
 
 @media (max-width: 760px) {
-  .s-layout { flex-direction: column; }
+  /* Stacked: stretch the children to the full width. With the row layout's
+     align-items: flex-start, .s-main would shrink to its content's intrinsic
+     width, and result cards have none (padding-top squares with absolutely
+     positioned images), so the results grid collapsed to nothing. */
+  .s-layout { flex-direction: column; align-items: stretch; }
   .s-side { width: 100%; position: static; max-height: none; }
 }
 </style>
